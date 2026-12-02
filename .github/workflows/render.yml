@@ -2,15 +2,16 @@ name: Render dashboard
 
 on:
   schedule:
-    # Istanbul is UTC+3. Render ~30 min before Kindle wakes (06:00 / 17:00).
+    # Hourly at an off-peak minute: GitHub delays/drops scheduled runs,
+    # so a steady stream keeps the PNG fresh whenever the Kindle wakes.
     - cron: "13 * * * *"
-    
   workflow_dispatch:
 
 permissions:
   contents: read
   pages: write
   id-token: write
+  actions: write   # keepalive: re-enable this workflow on every run
 
 concurrency:
   group: pages
@@ -21,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy_retry.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,5 +40,25 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
+
+      # deploy-pages sometimes fails with "No artifacts named github-pages
+      # were found" right after upload; wait and retry once.
       - id: deploy
         uses: actions/deploy-pages@v4
+        continue-on-error: true
+      - name: Wait before retry
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 30
+      - id: deploy_retry
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+
+      # Keepalive: GitHub disables scheduled workflows after 60 days without
+      # repo activity. Re-enabling via the API resets that, no commits needed.
+      - name: Keepalive
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PUT "repos/${{ github.repository }}/actions/workflows/render.yml/enable" \
+            || echo "keepalive call failed (non-fatal)"
